@@ -1,0 +1,7 @@
+{
+  "server": "https://198.51.100.10:58119",
+  "endpoint": "home",
+  "deviceToken": "把 cnet-addressd -device-add 打印的 deviceToken 填在这里（64 位十六进制）",
+  "certificateFile": "server.crt",
+  "intervalSeconds": 3
+}

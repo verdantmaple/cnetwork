@@ -1,0 +1,984 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cnetwork · 出口网卡代理</title>
+<style>
+/* ============================================================
+   设计令牌
+   ------------------------------------------------------------
+   浅色：暖中性灰底 + 白卡片，边框承担分隔，阴影极轻
+   深色：不用纯黑，用带蓝的深灰，避免 OLED 上的"洞"和廉价感
+   语义色只用 4 种（ok / warn / danger / info），其余全是中性色
+   ============================================================ */
+:root {
+  color-scheme: light dark;
+
+  /* 中性 */
+  --bg:            #f4f4f2;
+  --bg-rail:       #ebebe8;
+  --surface:       #ffffff;
+  --surface-2:     #f7f7f5;
+  --surface-3:     #eeeeeb;
+  --border:        #e0e0dc;
+  --border-strong: #cfcfc9;
+
+  /* 文字 */
+  --text:          #1b1b19;
+  --text-2:        #5c5c56;
+  --text-3:        #71716a;
+
+  /* 语义 */
+  --ok:            #17805a;
+  --ok-bg:         #e4f3ec;
+  --ok-border:     #b6dcc9;
+
+  --warn:          #9a6100;
+  --warn-bg:       #fdf0da;
+  --warn-border:   #edcf96;
+
+  --danger:        #b3261e;
+  --danger-bg:     #fbe6e4;
+  --danger-border: #f0bcb7;
+
+  --info:          #2b5bd7;
+  --info-bg:       #e6ecfd;
+  --info-border:   #c0cef8;
+
+  --accent:        #2b5bd7;
+  --accent-text:   #ffffff;
+
+  /* 形 */
+  --r-lg: 12px;
+  --r-md: 8px;
+  --r-sm: 6px;
+  --r-pill: 999px;
+
+  --shadow-1: 0 1px 2px rgba(20,20,18,.05), 0 1px 1px rgba(20,20,18,.03);
+  --shadow-2: 0 4px 16px rgba(20,20,18,.10), 0 1px 2px rgba(20,20,18,.06);
+
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans CJK SC",
+          "Source Han Sans SC", "PingFang SC", "Hiragino Sans GB",
+          "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo,
+          Consolas, "Noto Sans Mono CJK SC", "DejaVu Sans Mono", monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg:            #131417;
+    --bg-rail:       #0f1013;
+    --surface:       #1a1c20;
+    --surface-2:     #202329;
+    --surface-3:     #272b32;
+    --border:        #2b2f36;
+    --border-strong: #3a3f48;
+
+    --text:          #e8e9ec;
+    --text-2:        #a2a7b0;
+    --text-3:        #8b909a;
+
+    --ok:            #4ec99a;
+    --ok-bg:         #16302a;
+    --ok-border:     #24534a;
+
+    --warn:          #e9b45c;
+    --warn-bg:       #33280f;
+    --warn-border:   #5c4820;
+
+    --danger:        #f0847c;
+    --danger-bg:     #351d1e;
+    --danger-border: #5c3230;
+
+    --info:          #7fa4ff;
+    --info-bg:       #1a2340;
+    --info-border:   #2f3f6b;
+
+    --accent:        #5b82f0;
+    --accent-text:   #10131a;
+
+    --shadow-1: 0 1px 2px rgba(0,0,0,.35);
+    --shadow-2: 0 6px 22px rgba(0,0,0,.45), 0 1px 2px rgba(0,0,0,.4);
+  }
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+html, body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: var(--font);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow: hidden;
+}
+
+button { font: inherit; color: inherit; }
+
+::selection { background: color-mix(in srgb, var(--accent) 28%, transparent); }
+
+/* 滚动条 */
+.scroll { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+          scrollbar-color: var(--border-strong) transparent; }
+.scroll::-webkit-scrollbar { width: 10px; }
+.scroll::-webkit-scrollbar-thumb {
+  background: var(--border-strong); border-radius: var(--r-pill);
+  border: 3px solid transparent; background-clip: content-box;
+}
+.scroll::-webkit-scrollbar-track { background: transparent; }
+
+/* ============================================================
+   骨架：左侧图标栏 + 右侧主区
+   ============================================================ */
+.app {
+  display: grid;
+  grid-template-columns: 52px 1fr;
+  height: 100vh;
+  min-height: 100vh;
+  /* 目标窗口尺寸 800×640。max-width 在 Wails 窗口内不产生视觉影响
+     （窗口本身就是这个宽度），但在浏览器里预览时能避免内容被拉伸。 */
+  max-width: 800px;
+  margin: 0 auto;
+  border-inline: 1px solid var(--border);
+}
+
+/* ---- 左侧栏（§8 预留的侧边栏位置） ---- */
+.rail {
+  background: var(--bg-rail);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 10px 0 8px;
+  gap: 2px;
+}
+.brand {
+  width: 28px; height: 28px; border-radius: var(--r-md);
+  background: linear-gradient(150deg, var(--accent), color-mix(in srgb, var(--accent) 55%, var(--ok)));
+  display: grid; place-items: center;
+  color: #fff; margin-bottom: 12px; flex: none;
+  box-shadow: var(--shadow-1);
+}
+.rail-btn {
+  width: 34px; height: 34px; border: 0; background: transparent;
+  border-radius: var(--r-md); color: var(--text-3);
+  display: grid; place-items: center; cursor: pointer;
+  position: relative; transition: background .12s, color .12s;
+}
+.rail-btn:hover { background: var(--surface-3); color: var(--text-2); }
+.rail-btn[aria-current="page"] { color: var(--text); background: var(--surface); box-shadow: var(--shadow-1); }
+.rail-btn[aria-current="page"]::before {
+  content: ""; position: absolute; left: -9px; top: 50%; transform: translateY(-50%);
+  width: 3px; height: 16px; border-radius: 0 3px 3px 0; background: var(--accent);
+}
+.rail-spacer { flex: 1; }
+
+/* ---- 主区 ---- */
+.main { display: flex; flex-direction: column; min-width: 0; height: 100vh; }
+
+/* ---- 顶栏 ---- */
+.topbar {
+  display: flex; align-items: center; gap: 10px;
+  padding: 0 14px; height: 46px; flex: none;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.title { font-size: 13px; font-weight: 620; letter-spacing: .01em; }
+.title small { font-weight: 400; color: var(--text-3); margin-left: 6px; font-size: 11px; }
+.topbar .grow { flex: 1; }
+
+.daemon {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 11.5px; color: var(--text-2);
+  padding: 3px 8px 3px 6px; border-radius: var(--r-pill);
+  background: var(--surface-2); border: 1px solid var(--border);
+}
+
+/* 原型演示切换器 */
+.demo {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 11px; color: var(--text-3);
+}
+.seg { display: flex; background: var(--surface-2); border: 1px solid var(--border);
+       border-radius: var(--r-sm); padding: 2px; gap: 2px; }
+.seg button {
+  border: 0; background: transparent; cursor: pointer; color: var(--text-3);
+  font-size: 11px; padding: 2px 7px; border-radius: 4px; white-space: nowrap;
+}
+.seg button:hover { color: var(--text-2); }
+.seg button.on { background: var(--surface); color: var(--text); box-shadow: var(--shadow-1); }
+
+/* ---- 按钮 ---- */
+.btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 9px; border-radius: var(--r-sm); cursor: pointer;
+  background: var(--surface); border: 1px solid var(--border-strong);
+  color: var(--text-2); font-size: 11.5px; white-space: nowrap;
+  transition: background .12s, color .12s, border-color .12s;
+}
+.btn:hover { background: var(--surface-3); color: var(--text); }
+.btn:active { transform: translateY(.5px); }
+.btn.primary {
+  background: var(--accent); border-color: transparent; color: var(--accent-text);
+  font-weight: 560;
+}
+.btn.primary:hover { background: color-mix(in srgb, var(--accent) 88%, var(--text)); color: var(--accent-text); }
+.btn.ghost { background: transparent; border-color: transparent; }
+.btn.ghost:hover { background: var(--surface-3); }
+.btn.tiny { padding: 3px 7px; font-size: 11px; }
+.btn svg { flex: none; }
+.btn.spin svg { animation: spin .7s linear; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ============================================================
+   状态标记：颜色 + 形状双重编码
+   ok = 实心圆 / off = 空心圆 / err = 菱形 / warn = 三角
+   ============================================================ */
+.glyph { flex: none; display: inline-block; }
+.glyph.ok    { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); }
+.glyph.off   { width: 9px; height: 9px; border-radius: 50%; background: transparent;
+               border: 1.5px solid var(--text-3); }
+.glyph.err   { width: 8px; height: 8px; background: var(--danger); transform: rotate(45deg); border-radius: 1px; }
+.glyph.warn  { width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent;
+               border-bottom: 9px solid var(--warn); }
+.glyph.info  { width: 9px; height: 9px; border-radius: 50%; background: var(--info); }
+
+/* ---- 徽标 ---- */
+.tag {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 10.5px; line-height: 1.6; padding: 1px 7px;
+  border-radius: var(--r-pill); border: 1px solid var(--border);
+  background: var(--surface-2); color: var(--text-2); white-space: nowrap;
+}
+.tag.warn   { background: var(--warn-bg);   border-color: var(--warn-border);   color: var(--warn); }
+.tag.ok     { background: var(--ok-bg);     border-color: var(--ok-border);     color: var(--ok); }
+.tag.info   { background: var(--info-bg);   border-color: var(--info-border);   color: var(--info); }
+.tag.danger { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger); }
+.tag.mono   { font-family: var(--mono); font-size: 10px; }
+.tag.muted  { color: var(--text-3); background: transparent; border-style: dashed; }
+
+/* ============================================================
+   默认路由横幅（§6.7 —— 常驻，不可折叠）
+   ============================================================ */
+.route {
+  margin: 12px 14px 0; padding: 9px 11px;
+  border-radius: var(--r-md); border: 1px solid var(--warn-border);
+  background: var(--warn-bg);
+  display: flex; align-items: center; gap: 10px;
+  flex: none;
+}
+.route .icon { color: var(--warn); display: grid; place-items: center; flex: none; }
+.route .body { min-width: 0; flex: 1; }
+.route .l1 { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.route .l1 b { font-weight: 600; font-size: 12px; color: var(--text); }
+.route .l1 code {
+  font-family: var(--mono); font-size: 11.5px; color: var(--text);
+  background: color-mix(in srgb, var(--warn-border) 40%, transparent);
+  padding: 0 5px; border-radius: 4px;
+}
+.route .l2 { font-size: 11px; color: var(--warn); margin-top: 1px; }
+
+/* 默认路由落在不限量网卡时的样式（演示切换用） */
+.route.calm { border-color: var(--border); background: var(--surface); }
+.route.calm .icon { color: var(--ok); }
+.route.calm .l2 { color: var(--text-3); }
+.route.calm .l1 code { background: var(--surface-3); }
+
+/* ============================================================
+   内容区
+   ============================================================ */
+.content { flex: 1; min-height: 0; padding: 12px 14px 16px; }
+
+.sec-head {
+  display: flex; align-items: center; gap: 8px;
+  margin: 14px 2px 8px; font-size: 11px; color: var(--text-3);
+  letter-spacing: .04em; text-transform: uppercase; font-weight: 600;
+}
+.sec-head:first-child { margin-top: 2px; }
+.sec-head .line { flex: 1; height: 1px; background: var(--border); }
+.sec-head .count { text-transform: none; letter-spacing: 0; font-weight: 500; }
+
+/* ---- 通道卡片 ---- */
+.card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--r-lg); box-shadow: var(--shadow-1);
+  margin-bottom: 10px; overflow: hidden;
+  transition: border-color .15s, opacity .15s;
+}
+.card:hover { border-color: var(--border-strong); }
+.card.is-off { opacity: .62; }
+.card.is-err { border-color: var(--danger-border); }
+
+.card-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 9px 11px; min-width: 0;
+}
+.ifname {
+  font-family: var(--mono); font-size: 12.5px; font-weight: 600;
+  letter-spacing: -.01em; white-space: nowrap;
+}
+.label {
+  font-size: 12px; color: var(--text-2);
+  max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.label::before { content: "「"; color: var(--text-3); }
+.label::after  { content: "」"; color: var(--text-3); }
+.card-head .grow { flex: 1; min-width: 8px; }
+
+/* ---- 开关 ---- */
+.switch {
+  position: relative; width: 34px; height: 19px; flex: none;
+  border-radius: var(--r-pill); border: 1px solid var(--border-strong);
+  background: var(--surface-3); cursor: pointer; padding: 0;
+  transition: background .16s, border-color .16s;
+}
+.switch::after {
+  content: ""; position: absolute; top: 1.5px; left: 1.5px;
+  width: 14px; height: 14px; border-radius: 50%;
+  background: var(--surface); box-shadow: var(--shadow-1);
+  transition: transform .16s cubic-bezier(.3,.7,.4,1);
+}
+@media (prefers-color-scheme: dark) { .switch::after { background: #9aa0aa; } }
+.switch[aria-checked="true"] { background: var(--ok); border-color: transparent; }
+.switch[aria-checked="true"]::after { transform: translateX(15px); background: #fff; }
+.switch:disabled { cursor: not-allowed; opacity: .5; }
+
+/* ---- 卡片主体：出口面板 + 流量面板 ---- */
+.card-body {
+  display: grid; grid-template-columns: 1.35fr 1fr; gap: 1px;
+  background: var(--border); border-top: 1px solid var(--border);
+}
+.pane { background: var(--surface-2); padding: 9px 11px; min-width: 0; }
+
+.pane-title {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 10.5px; color: var(--text-3); margin-bottom: 5px;
+  letter-spacing: .02em;
+}
+.pane-title .grow { flex: 1; }
+
+/* 出口信息 */
+.exit-ip {
+  font-family: var(--mono); font-size: 15px; font-weight: 600;
+  letter-spacing: -.02em; line-height: 1.25;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.exit-geo {
+  font-size: 11.5px; color: var(--text-2); margin-top: 2px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.exit-geo .sep { color: var(--text-3); margin: 0 5px; }
+.flags { display: flex; gap: 4px; margin-top: 7px; flex-wrap: wrap; }
+.exit-none { font-size: 11.5px; color: var(--text-3); padding: 4px 0 10px; }
+
+/* 流量 */
+.traffic-num { font-size: 11.5px; display: flex; align-items: baseline; gap: 4px; }
+.traffic-num b { font-family: var(--mono); font-size: 15px; font-weight: 600; letter-spacing: -.02em; }
+.traffic-num .of { color: var(--text-3); font-family: var(--mono); font-size: 11.5px; }
+.bar {
+  position: relative; height: 6px; border-radius: var(--r-pill);
+  background: var(--surface-3); margin-top: 8px; overflow: hidden;
+  border: 1px solid var(--border);
+}
+.bar > i { position: absolute; inset: 0 auto 0 0; border-radius: var(--r-pill);
+           background: var(--ok); transition: width .4s ease, background .2s; }
+.bar.warn   > i { background: var(--warn); }
+.bar.danger > i { background: var(--danger); }
+/* 配额告警阈值刻度：不靠颜色，用一条实体刻线 */
+.bar > u { position: absolute; top: -1px; bottom: -1px; width: 2px;
+           background: var(--text-3); opacity: .75; }
+.bar.flat { background: repeating-linear-gradient(
+    -45deg, var(--surface-3) 0 5px, transparent 5px 10px); }
+.traffic-foot {
+  display: flex; justify-content: space-between; gap: 8px;
+  font-size: 10.5px; color: var(--text-3); margin-top: 5px;
+}
+
+/* ---- 卡片脚：监听信息 + 操作 ---- */
+.card-foot {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 11px; border-top: 1px solid var(--border);
+  background: var(--surface); min-width: 0;
+}
+.meta {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+  font-size: 11px; color: var(--text-3); flex-wrap: wrap;
+}
+.meta code { font-family: var(--mono); font-size: 11px; color: var(--text-2); }
+.meta .dot-sep { color: var(--border-strong); }
+.card-foot .grow { flex: 1; min-width: 4px; }
+
+/* ---- 候选网卡行 ---- */
+.cand {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 11px; border: 1px dashed var(--border-strong);
+  border-radius: var(--r-md); background: transparent; margin-bottom: 8px;
+}
+.cand:hover { background: var(--surface); border-style: solid; }
+.cand .grow { flex: 1; min-width: 4px; }
+.cand .desc { font-size: 11px; color: var(--text-3);
+              overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---- 底部状态条 ---- */
+.statusbar {
+  flex: none; height: 26px; display: flex; align-items: center; gap: 8px;
+  padding: 0 12px; border-top: 1px solid var(--border);
+  background: var(--surface); font-size: 10.5px; color: var(--text-3);
+}
+.statusbar .grow { flex: 1; }
+.statusbar code { font-family: var(--mono); }
+
+/* ---- Toast ---- */
+.toast {
+  position: fixed; left: 50%; bottom: 40px; transform: translate(-50%, 12px);
+  background: var(--text); color: var(--bg);
+  padding: 7px 13px; border-radius: var(--r-pill);
+  font-size: 12px; box-shadow: var(--shadow-2);
+  opacity: 0; pointer-events: none; transition: opacity .18s, transform .18s;
+  display: flex; align-items: center; gap: 7px; max-width: 80vw;
+}
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+/* 窄窗兜底 */
+@media (max-width: 720px) {
+  .card-body { grid-template-columns: 1fr; }
+  .demo { display: none; }
+}
+</style>
+</head>
+<body>
+
+<div class="app">
+
+  <!-- ============ 左侧图标栏 ============ -->
+  <nav class="rail" aria-label="主导航">
+    <div class="brand" title="cnetwork">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+           stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>
+        <path d="M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"/>
+      </svg>
+    </div>
+
+    <button class="rail-btn" aria-current="page" title="通道">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+           stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/>
+        <path d="M7 7h.01M7 17h.01"/>
+      </svg>
+    </button>
+    <button class="rail-btn" title="流量统计">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+           stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 20h18"/><path d="M6 20V12M11 20V6M16 20v-5M21 20v-9"/>
+      </svg>
+    </button>
+    <button class="rail-btn" title="日志与诊断">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+           stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M4 5h16M4 10h16M4 15h10M4 20h7"/>
+      </svg>
+    </button>
+
+    <div class="rail-spacer"></div>
+
+    <button class="rail-btn" title="设置">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+           stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="3"/>
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33
+                 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06
+                 a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09
+                 A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6
+                 a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06
+                 a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.14.35.4.64.73.83"/>
+      </svg>
+    </button>
+  </nav>
+
+  <!-- ============ 主区 ============ -->
+  <div class="main">
+
+    <!-- 顶栏 -->
+    <header class="topbar">
+      <span class="title">cnetwork <small>出口网卡代理</small></span>
+
+      <span class="daemon" title="cnetworkd 通过 /run/cnetwork/cnetworkd.sock 连接">
+        <span class="glyph ok"></span> daemon 已连接
+      </span>
+
+      <span class="grow"></span>
+
+      <span class="demo" title="仅原型：切换通道 1 的状态以预览三种样式">
+        原型演示
+        <span class="seg" id="seg">
+          <button class="on" data-state="ok">正常</button>
+          <button data-state="off">已停用</button>
+          <button data-state="err">已拔出</button>
+        </span>
+      </span>
+
+      <button class="btn" id="refreshAll">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>
+        </svg>
+        刷新全部
+      </button>
+    </header>
+
+    <!-- 系统默认路由（§6.7 常驻） -->
+    <section class="route" id="routeBanner" role="status">
+      <span class="icon" id="routeIcon">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>
+          <path d="M12 9v4M12 17h.01"/>
+        </svg>
+      </span>
+      <div class="body">
+        <div class="l1">
+          <b>系统默认路由</b>
+          <span style="color:var(--text-3)">→</span>
+          <code>enx1a2b3c4d5e6f</code>
+          <span class="tag warn">限流量 metered</span>
+          <span class="tag">手机 USB</span>
+        </div>
+        <div class="l2" id="routeMsg">
+          未绑定网卡的程序（含 Clash Verge 连接上游订阅节点、订阅更新、节点健康检查）流量全部走这里，正在消耗手机套餐。
+        </div>
+      </div>
+      <button class="btn tiny" title="打开处理建议">如何处理</button>
+    </section>
+
+    <!-- 内容 -->
+    <main class="content scroll">
+
+      <div class="sec-head">
+        <span>代理通道</span>
+        <span class="count">2 个 · 2 个运行中</span>
+        <span class="line"></span>
+        <button class="btn tiny ghost">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          新建通道
+        </button>
+      </div>
+
+      <!-- ---------- 通道 1：手机 USB ---------- -->
+      <article class="card" id="ch-phone" data-state="ok">
+        <div class="card-head">
+          <span class="glyph ok" id="ch1Glyph" aria-hidden="true"></span>
+          <span class="ifname">enx1a2b3c4d5e6f</span>
+          <span class="label" title="手机 USB">手机 USB</span>
+          <span class="tag warn">限流量 metered</span>
+          <span class="tag info" id="ch1Route" title="系统默认路由当前在这张网卡上">默认路由</span>
+          <span class="tag muted mono" title="USB 厂商:产品 ID —— §6.5 稳定主键">usb 1234:5678</span>
+          <span class="grow"></span>
+          <span class="tag ok" id="ch1State">运行中</span>
+          <button class="switch" role="switch" aria-checked="true" aria-label="启用通道 phone" data-ch="1"></button>
+        </div>
+
+        <div class="card-body">
+          <!-- 出口 -->
+          <div class="pane">
+            <div class="pane-title">
+              <span>出口</span>
+              <span class="grow"></span>
+              <span id="ch1Probe">42 秒前探测</span>
+              <button class="btn tiny ghost" data-refresh="1" title="立即探测公网 IP">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                     stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>
+                </svg>
+              </button>
+            </div>
+
+            <div id="ch1Exit">
+              <div class="exit-ip">203.0.113.41</div>
+              <div class="exit-geo" title="Example Country ·  · Example Mobile (AS64500)">
+                Example Country<span class="sep">·</span>Example Mobile<span class="sep">·</span>AS64500
+              </div>
+              <div class="flags">
+                <span class="tag info" title="ip-api.com: mobile=true —— 移动网络出口">
+                  <span class="glyph info"></span>mobile
+                </span>
+                <span class="tag muted" title="ip-api.com: proxy=false">proxy 否</span>
+                <span class="tag muted" title="ip-api.com: hosting=false">hosting 否</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 流量 -->
+          <div class="pane">
+            <div class="pane-title">
+              <span>本月流量</span>
+              <span class="grow"></span>
+              <span title="§6.8 网卡级读 /sys/class/net 统计，覆盖所有程序">网卡级</span>
+            </div>
+            <div class="traffic-num">
+              <b>12.4</b><span class="of">GB / 50 GB</span>
+            </div>
+            <div class="bar" title="已用 24.8%，告警阈值 80%">
+              <i style="width:24.8%"></i>
+              <u style="left:80%" title="warn_at 80%"></u>
+            </div>
+            <div class="traffic-foot">
+              <span>24.8% · 剩余 37.6 GB</span>
+              <span>阈值 80%</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card-foot">
+          <div class="meta">
+            <span class="tag mono" title="入站监听地址（§7.2 中转场景需 LAN 可达）">0.0.0.0:29990</span>
+            <span class="tag ok" title="非回环监听强制认证（§6.6）">
+              <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6">
+                <rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+              </svg>已认证
+            </span>
+            <span class="dot-sep">·</span>
+            <span>DNS <code>10.201.123.102</code></span>
+            <span class="dot-sep">·</span>
+            <span>路由表 <code>100</code></span>
+          </div>
+          <span class="grow"></span>
+          <button class="btn tiny" data-copy="MOBILE|29990">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+            </svg>
+            复制 Clash 节点
+          </button>
+          <button class="btn tiny ghost" title="通道设置">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="2.4" stroke-linecap="round"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
+          </button>
+        </div>
+      </article>
+
+      <!-- ---------- 通道 2：宽带 ---------- -->
+      <article class="card" id="ch-broadband" data-state="ok">
+        <div class="card-head">
+          <span class="glyph ok" aria-hidden="true"></span>
+          <span class="ifname">ens33</span>
+          <span class="label" title="宽带">宽带</span>
+          <span class="tag">不限量 unlimited</span>
+          <span class="tag info" id="ch2Route" hidden title="系统默认路由当前在这张网卡上">默认路由</span>
+          <span class="tag muted" title="ipv4.never-default yes —— 不参与系统默认路由（§6.7）">never-default</span>
+          <span class="grow"></span>
+          <span class="tag ok" id="ch2State">运行中</span>
+          <button class="switch" role="switch" aria-checked="true" aria-label="启用通道 broadband" data-ch="2"></button>
+        </div>
+
+        <div class="card-body">
+          <div class="pane">
+            <div class="pane-title">
+              <span>出口</span>
+              <span class="grow"></span>
+              <span id="ch2Probe">3 分钟前探测</span>
+              <button class="btn tiny ghost" data-refresh="2" title="立即探测公网 IP">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                     stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>
+                </svg>
+              </button>
+            </div>
+            <div id="ch2Exit">
+              <div class="exit-ip">198.51.100.51</div>
+              <div class="exit-geo" title="日本 · Shibuya City · Nearoute Limited">
+                日本 Shibuya City<span class="sep">·</span>Nearoute Limited
+              </div>
+              <div class="flags">
+                <span class="tag muted" title="ip-api.com: mobile=false">mobile 否</span>
+                <span class="tag muted" title="ip-api.com: proxy=false">proxy 否</span>
+                <span class="tag muted" title="ip-api.com: hosting=false">hosting 否</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="pane">
+            <div class="pane-title">
+              <span>本月流量</span>
+              <span class="grow"></span>
+              <span title="§6.8 网卡级读 /sys/class/net 统计，覆盖所有程序">网卡级</span>
+            </div>
+            <div class="traffic-num">
+              <b>3.1</b><span class="of">GB</span>
+            </div>
+            <div class="bar flat" title="未配置配额"><i style="width:0"></i></div>
+            <div class="traffic-foot">
+              <span>未配置配额</span>
+              <span>不计入告警</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card-foot">
+          <div class="meta">
+            <span class="tag mono" title="仅本机可连，无需认证（§6.6）">127.0.0.1:29989</span>
+            <span class="dot-sep">·</span>
+            <span>DNS <code>192.168.140.2</code></span>
+            <span class="dot-sep">·</span>
+            <span>路由表 <code>101</code></span>
+          </div>
+          <span class="grow"></span>
+          <button class="btn tiny" data-copy="BROADBAND|29989">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+            </svg>
+            复制 Clash 节点
+          </button>
+          <button class="btn tiny ghost" title="通道设置">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="2.4" stroke-linecap="round"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
+          </button>
+        </div>
+      </article>
+
+      <!-- ---------- 候选网卡 ---------- -->
+      <div class="sec-head">
+        <span>可用网卡</span>
+        <span class="count">1 个未建通道</span>
+        <span class="line"></span>
+      </div>
+
+      <div class="cand">
+        <span class="glyph off" aria-hidden="true"></span>
+        <span class="ifname" style="font-weight:500;color:var(--text-2)">lo</span>
+        <span class="tag muted">回环</span>
+        <span class="desc">127.0.0.1/8 · UNKNOWN · 无公网出口</span>
+        <span class="grow"></span>
+        <button class="btn tiny" data-add="lo">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          建通道
+        </button>
+      </div>
+
+    </main>
+
+    <!-- 底部状态条 -->
+    <footer class="statusbar">
+      <span class="glyph ok"></span>
+      <span>探测间隔 300s</span>
+      <span style="color:var(--border-strong)">|</span>
+      <span>下次自动探测 <code id="nextProbe">04:18</code></span>
+      <span class="grow"></span>
+      <span title="§6.4 失败关闭：不做任何自动降级">失败关闭已启用 · 不自动切换出口</span>
+    </footer>
+
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite">
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+       stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+  <span id="toastMsg"></span>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var toastEl = document.getElementById("toast");
+  var toastMsg = document.getElementById("toastMsg");
+  var toastTimer = null;
+
+  function toast(msg) {
+    toastMsg.textContent = msg;
+    toastEl.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.classList.remove("show"); }, 1900);
+  }
+
+  /* ---------- 开关 ---------- */
+  document.addEventListener("click", function (e) {
+    var sw = e.target.closest(".switch");
+    if (!sw || sw.disabled) return;
+    var on = sw.getAttribute("aria-checked") !== "true";
+    sw.setAttribute("aria-checked", String(on));
+    var card = sw.closest(".card");
+    applyState(card, on ? "ok" : "off");
+    if (card.id === "ch-phone") syncSeg(on ? "ok" : "off");
+    toast(on ? "通道已启用 · 路由表与 oif 规则已建立" : "通道已停用 · 监听端口关闭，规则已清理");
+  });
+
+  /* ---------- 刷新单个出口 ---------- */
+  document.addEventListener("click", function (e) {
+    var btn = e.target.closest("[data-refresh]");
+    if (!btn) return;
+    btn.classList.remove("spin");
+    void btn.offsetWidth;
+    btn.classList.add("spin");
+    var id = btn.getAttribute("data-refresh");
+    setTimeout(function () {
+      var el = document.getElementById("ch" + id + "Probe");
+      if (el) el.textContent = "刚刚探测";
+      toast("已通过通道端口重新探测出口 IP");
+    }, 700);
+  });
+
+  /* ---------- 刷新全部 ---------- */
+  document.getElementById("refreshAll").addEventListener("click", function () {
+    var b = this;
+    b.classList.remove("spin"); void b.offsetWidth; b.classList.add("spin");
+    setTimeout(function () {
+      ["ch1Probe", "ch2Probe"].forEach(function (k) {
+        var el = document.getElementById(k);
+        if (el) el.textContent = "刚刚探测";
+      });
+      toast("已探测 2 个通道");
+    }, 750);
+  });
+
+  /* ---------- 复制 Clash 片段 ---------- */
+  document.addEventListener("click", function (e) {
+    var btn = e.target.closest("[data-copy]");
+    if (!btn) return;
+    var parts = btn.getAttribute("data-copy").split("|");
+    var yaml =
+      "proxies:\n" +
+      "  - name: " + parts[0] + "\n" +
+      "    type: http\n" +
+      "    server: 127.0.0.1\n" +
+      "    port: " + parts[1] + "\n";
+    var done = function () { toast("已复制 " + parts[0] + " 的 Clash 节点片段"); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(yaml).then(done, function () { fallbackCopy(yaml, done); });
+    } else {
+      fallbackCopy(yaml, done);
+    }
+  });
+
+  function fallbackCopy(text, cb) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.cssText = "position:fixed;opacity:0;pointer-events:none";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); } catch (err) { /* ignore */ }
+    document.body.removeChild(ta);
+    cb();
+  }
+
+  /* ---------- 建通道 ---------- */
+  document.addEventListener("click", function (e) {
+    var btn = e.target.closest("[data-add]");
+    if (!btn) return;
+    toast("将为 " + btn.getAttribute("data-add") + " 创建通道（原型未实现表单）");
+  });
+
+  /* ---------- 状态演示：正常 / 已停用 / 已拔出 ---------- */
+  var EXIT_HTML = document.getElementById("ch1Exit").innerHTML;
+  var card1 = document.getElementById("ch-phone");
+  var seg = document.getElementById("seg");
+  var banner = document.getElementById("routeBanner");
+  var routeMsg = document.getElementById("routeMsg");
+
+  seg.addEventListener("click", function (e) {
+    var b = e.target.closest("button");
+    if (!b) return;
+    applyState(card1, b.getAttribute("data-state"));
+    syncSeg(b.getAttribute("data-state"));
+  });
+
+  function syncSeg(state) {
+    Array.prototype.forEach.call(seg.querySelectorAll("button"), function (b) {
+      b.classList.toggle("on", b.getAttribute("data-state") === state);
+    });
+  }
+
+  function applyState(card, state) {
+    if (card.id !== "ch-phone") {
+      card.classList.toggle("is-off", state === "off");
+      var g2 = card.querySelector(".card-head .glyph");
+      var p2 = document.getElementById("ch2State");
+      g2.className = "glyph " + (state === "ok" ? "ok" : "off");
+      p2.className = "tag " + (state === "ok" ? "ok" : "");
+      p2.textContent = state === "ok" ? "运行中" : "已停用";
+      return;
+    }
+
+    card.setAttribute("data-state", state);
+    card.classList.toggle("is-off", state === "off");
+    card.classList.toggle("is-err", state === "err");
+
+    var glyph = document.getElementById("ch1Glyph");
+    var pill = document.getElementById("ch1State");
+    var sw = card.querySelector(".switch");
+    var exit = document.getElementById("ch1Exit");
+
+    glyph.className = "glyph " + (state === "ok" ? "ok" : state === "off" ? "off" : "err");
+    pill.className = "tag " + (state === "ok" ? "ok" : state === "off" ? "" : "danger");
+    pill.textContent = state === "ok" ? "运行中" : state === "off" ? "已停用" : "网卡已拔出";
+
+    sw.setAttribute("aria-checked", String(state === "ok"));
+    sw.disabled = (state === "err");
+
+    if (state === "ok") {
+      exit.innerHTML = EXIT_HTML;
+    } else if (state === "off") {
+      exit.innerHTML = '<div class="exit-none">通道已停用，未探测出口。' +
+        '最后一次结果：<code style="font-family:var(--mono)">203.0.113.41</code> · Example Country</div>';
+    } else {
+      exit.innerHTML = '<div class="exit-none" style="color:var(--danger)">' +
+        'SO_BINDTODEVICE 失败：网卡不存在。监听端口保持打开，所有连接立即报错 —— ' +
+        '按 §6.4 不回落到其他出口。</div>';
+    }
+
+    // 默认路由标记随之转移到 ens33
+    document.getElementById("ch1Route").hidden = (state === "err");
+    document.getElementById("ch2Route").hidden = (state !== "err");
+
+    // 默认路由横幅联动：网卡拔出后默认路由变化
+    if (state === "err") {
+      banner.classList.add("calm");
+      routeMsg.textContent = "手机网卡消失，默认路由已由系统切至 ens33（不限量）。绑定通道不受影响。";
+      document.getElementById("routeIcon").innerHTML =
+        '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+        'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+        '<circle cx="12" cy="12" r="9"/><path d="M8.5 12.5 11 15l4.5-5"/></svg>';
+      banner.querySelector("code").textContent = "ens33";
+      banner.querySelectorAll(".l1 .tag")[0].className = "tag";
+      banner.querySelectorAll(".l1 .tag")[0].textContent = "不限量 unlimited";
+      banner.querySelectorAll(".l1 .tag")[1].textContent = "宽带";
+    } else {
+      banner.classList.remove("calm");
+      routeMsg.textContent = "未绑定网卡的程序（含 Clash Verge 连接上游订阅节点、订阅更新、节点健康检查）流量全部走这里，正在消耗手机套餐。";
+      document.getElementById("routeIcon").innerHTML =
+        '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+        'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+        '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>' +
+        '<path d="M12 9v4M12 17h.01"/></svg>';
+      banner.querySelector("code").textContent = "enx1a2b3c4d5e6f";
+      banner.querySelectorAll(".l1 .tag")[0].className = "tag warn";
+      banner.querySelectorAll(".l1 .tag")[0].textContent = "限流量 metered";
+      banner.querySelectorAll(".l1 .tag")[1].textContent = "手机 USB";
+    }
+  }
+
+  /* ---------- 下次探测倒计时 ---------- */
+  var left = 258;
+  var nextEl = document.getElementById("nextProbe");
+  setInterval(function () {
+    left = left <= 0 ? 300 : left - 1;
+    var m = String(Math.floor(left / 60)).padStart(2, "0");
+    var s = String(left % 60).padStart(2, "0");
+    nextEl.textContent = m + ":" + s;
+  }, 1000);
+})();
+</script>
+</body>
+</html>

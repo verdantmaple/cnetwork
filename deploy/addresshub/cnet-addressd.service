@@ -1,0 +1,39 @@
+[Unit]
+Description=CNET public address directory
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=cnet-addressd
+Group=cnet-addressd
+ExecStart=/usr/local/bin/cnet-addressd -config /etc/cnet-addressd/server.json
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=12
+StateDirectory=cnet-addressd
+StateDirectoryMode=0700
+UMask=0077
+Environment=GOMEMLIMIT=96MiB
+Environment=GOMAXPROCS=2
+MemoryMax=128M
+TasksMax=64
+LimitNOFILE=512
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/cnet-addressd
+
+[Install]
+WantedBy=multi-user.target

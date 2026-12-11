@@ -1,0 +1,24 @@
+# cnet-allow-client：Ubuntu 使用端的 IP 上报服务（系统服务，开机自启，不需要登录桌面）。
+# 安装位置：/etc/systemd/system/cnet-allow-client.service
+# 程序：/usr/local/bin/cnet-allow-client
+# 配置：/etc/cnet-allow-client/allow-client.json 和同目录的 server.crt
+[Unit]
+Description=CNET allowlist IP reporter
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+# 用 systemd 临时分配的无权限用户运行；程序只需要读配置、发 HTTPS 请求。
+DynamicUser=true
+ExecStart=/usr/local/bin/cnet-allow-client -config /etc/cnet-allow-client/allow-client.json
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+MemoryMax=64M
+
+[Install]
+WantedBy=multi-user.target

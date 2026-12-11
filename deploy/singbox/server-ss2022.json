@@ -1,0 +1,73 @@
+// sing-box 服务端：Shadowsocks 2022 + cnetwork 出口
+//
+// 把公网来的加密流量解开后交给本机的 cnetwork 通道，
+// 由它负责从指定网卡（手机 USB）发出去。
+//
+// 必须替换：listen_port、password，以及 outbound 里的通道认证。
+// 生成密钥：sing-box generate rand 16 --base64
+//
+// 说明见同目录 README.md。sing-box 的配置解析器支持 // 注释，
+// 这不是标准 JSON，但它认 —— 别用普通 JSON 工具格式化，会把注释丢掉。
+{
+  "log": {
+    "level": "warn",
+    "timestamp": true
+  },
+
+  "inbounds": [
+    {
+      "type": "shadowsocks",
+      "tag": "ss-in",
+      "listen": "::",
+
+      // 换成一个五位随机端口。443、8388 这类默认值是扫描器的首选目标。
+      "listen_port": 43891,
+
+      // 2022 系列是 AEAD，安全性没有短板。aes-128 足够用且比 256 快。
+      "method": "2022-blake3-aes-128-gcm",
+
+      // 换成 sing-box generate rand 16 --base64 的输出。
+      // 这个示例值是公开的，用它等于没加密。
+      "password": "CHANGE_ME_16_BYTES_BASE64==",
+
+      // 连接复用，减少握手开销。客户端也要开启才生效。
+      "multiplex": {
+        "enabled": true
+      }
+    }
+  ],
+
+  "outbounds": [
+    {
+      // 指向 cnetwork 的通道。走 127.0.0.1，明文不出网卡。
+      // 改过通道端口的话这里要同步改。
+      "type": "http",
+      "tag": "cnetwork-exit",
+      "server": "127.0.0.1",
+      "server_port": 29991,
+
+      // 通道配了 auth 就填这两项；没配就把这两行删掉。
+      "username": "换成通道的用户名",
+      "password": "换成通道的密码"
+    },
+    {
+      // 兜底直连，供下面的私网规则使用。
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+
+  "route": {
+    "rules": [
+      {
+        // 私网地址直连，避免客户端访问自己内网时被绕一圈送到远端固定出口。
+        "ip_is_private": true,
+        "outbound": "direct"
+      }
+    ],
+
+    // 其余全部走 cnetwork —— 客户端连上来就是为了用那个固定出口。
+    // 只想让部分域名走手机出口的话，在上面 rules 里加规则指向 direct。
+    "final": "cnetwork-exit"
+  }
+}

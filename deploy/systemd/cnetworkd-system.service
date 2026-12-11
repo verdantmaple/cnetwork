@@ -1,0 +1,56 @@
+# 系统级服务（推荐用于长期部署）
+#
+# 安装：
+#     sudo cp cnetworkd-system.service /etc/systemd/system/cnetworkd.service
+#     sudo systemctl daemon-reload && sudo systemctl enable --now cnetworkd
+#
+# 相比用户级服务的优势：AmbientCapabilities 由 root 的 systemd 授予后再降权到
+# 指定用户运行，**不依赖二进制上的文件 capability**，因此重新编译后无需重设。
+#
+# 安装前必须把 User/Group（YOUR_USER）和 ExecStart 路径改成实际值，
+# 否则服务会因找不到用户或二进制而启动失败。
+
+[Unit]
+Description=cnetwork 出口网卡代理
+Documentation=https://github.com/YOUR_NAME/cnetwork/blob/main/DESIGN.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=YOUR_USER
+Group=YOUR_USER
+
+ExecStart=/opt/cnetwork/bin/cnetworkd run \
+  --config /home/YOUR_USER/.config/cnetwork/config.yaml \
+  --data /var/lib/cnetwork \
+  --socket /run/cnetwork/cnetworkd.sock
+
+# 路由表操作需要 CAP_NET_ADMIN；CAP_NET_RAW 用于 SO_BINDTODEVICE
+# （部分内核不要求，但不能假设所有环境都如此）。
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=yes
+
+Restart=always
+RestartSec=3
+
+# 控制面 socket 放在 /run/cnetwork/，由 systemd 创建并设好属组，
+# GUI 用户加入该组即可访问，无需开放 TCP 端口。
+RuntimeDirectory=cnetwork
+RuntimeDirectoryMode=0750
+StateDirectory=cnetwork
+StateDirectoryMode=0750
+
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

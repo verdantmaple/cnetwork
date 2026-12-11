@@ -1,0 +1,29 @@
+# cnet-receiver：Ubuntu 服务器上的接收端（系统服务，开机自启）。
+# 安装位置：/etc/systemd/system/cnet-receiver.service
+# 程序：/usr/local/bin/cnet-receiver
+# 配置：/etc/cnet-receiver/receiver.json 和同目录的 server.crt
+# 地址文件：/var/lib/cnet-receiver/current.json（StateDirectory 自动创建）
+[Unit]
+Description=CNET address receiver and local forwarder
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+# 默认用 systemd 临时分配的无权限用户运行。
+# 如果配置了 onChange 命令、且命令需要 root（比如重启别的服务），
+# 把 DynamicUser 这一行删掉，并去掉下面的 ProtectSystem/ProtectHome，改成以 root 运行。
+DynamicUser=true
+StateDirectory=cnet-receiver
+ExecStart=/usr/local/bin/cnet-receiver -config /etc/cnet-receiver/receiver.json
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+LimitNOFILE=8192
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

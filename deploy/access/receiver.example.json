@@ -1,0 +1,15 @@
+{
+  "server": "https://198.51.100.10:58119",
+  "endpoint": "home",
+  "readToken": "服务器 /etc/cnet-addressd/server.json 里的 readToken",
+  "certificateFile": "server.crt",
+  "proxyPort": 29991,
+  "stateFile": "/var/lib/cnet-receiver/current.json",
+  "forward": {
+    "listen": "127.0.0.1:29991"
+  },
+  "report": {
+    "deviceToken": "把 cnet-addressd -device-add 打印的 deviceToken 填在这里",
+    "intervalSeconds": 3
+  }
+}

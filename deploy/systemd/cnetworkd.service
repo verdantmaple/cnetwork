@@ -1,0 +1,47 @@
+# 用户级服务（systemctl --user）
+#
+# 安装：
+#     cp cnetworkd.service ~/.config/systemd/user/
+#     sudo setcap cap_net_admin,cap_net_raw+ep ~/cnetwork/bin/cnetworkd
+#
+# 下面 ExecStart 假设二进制在 ~/cnetwork/bin/cnetworkd（%h 是 systemd 展开的家目录），
+# 放在别处时把 setcap 和 ExecStart 两处路径一起改成实际位置。
+#     systemctl --user daemon-reload && systemctl --user enable --now cnetworkd
+#
+# 注意 setcap 绑定 inode，每次重新编译都会丢失，需要重新设置。
+# 长期部署请改用 cnetworkd-system.service，它不受这个限制。
+#
+# ── 为什么这里没有任何沙箱加固 ──────────────────────────────
+# 实测（2026-08-03）：加上 PrivateTmp=yes 或 ProtectSystem=strict 后，
+# broadband 通道建路由表会失败并报 EPERM，尽管 /proc/PID/status 显示
+# CapEff 里确实有 CAP_NET_ADMIN。
+#
+# 原因：用户会话里的 systemd 自身没有特权，实现 mount namespace 只能借助
+# unprivileged user namespace。而 user namespace 内的 capability 只对该
+# namespace 内的资源有效 —— 对宿主的全局路由表无权限。
+#
+# 同理不能加 NoNewPrivileges=yes（会让文件 capability 在 exec 时失效），
+# 也不能加 ProtectKernelTunables / ProtectKernelModules
+# （它们隐式修改 capability bounding set，需要 CAP_SETPCAP，
+#  用户会话没有，结果是 218/CAPABILITIES 直接起不来）。
+#
+# 需要完整加固请用系统级服务：root 的 systemd 有特权创建 mount namespace，
+# 不必退化到 user namespace，两者可以兼得。
+# ─────────────────────────────────────────────────────────
+
+[Unit]
+Description=cnetwork 出口网卡代理
+Documentation=https://github.com/YOUR_NAME/cnetwork/blob/main/DESIGN.md
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/cnetwork/bin/cnetworkd run
+
+# 出口 IP 区域固定优先于可用性：崩溃后自动重启，
+# 但绝不自动切换出口 —— 那属于通道逻辑，见 DESIGN.md §6.4。
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

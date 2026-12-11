@@ -1,0 +1,25 @@
+# 构建产物
+/bin/
+*.exe
+*.test
+*.out
+
+# 注意：*.syso 不能忽略 —— Windows 图标资源是提交进仓库的，
+# 忽略掉的话别人克隆后编出来的 exe 没有图标（见 README「换图标」）。
+
+# 前端依赖与产物
+node_modules/
+/gui/frontend/dist/
+/gui/frontend/.vite/
+
+# 运行时数据（含本机网卡名、流量统计、探测到的出口 IP）
+config.yaml
+traffic.json
+*.log
+/gui/bin/
+
+# 编辑器与系统
+.vscode/
+.idea/
+*.swp
+.DS_Store
